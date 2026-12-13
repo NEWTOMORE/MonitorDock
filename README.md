@@ -20,7 +20,13 @@ Native Windows 11 system-tray flyout, CLI (`mdock.exe`), local JSON plugin syste
   - Opt-in Local HTTP API (`http://127.0.0.1:47821/`) for Stream Deck / AutoHotkey / scripts
   - JSON Plugin System (`plugins/*.json`) for custom presets, VCP sliders, VCP buttons, and commands
 
-## Quick Start
+## Quick Install (Prebuilt Release — No .NET Required)
+1. Download **`MonitorDock-v0.1.0-win64.rar`** from the [Releases](https://github.com/NEWTOMORE/MonitorDock/releases) page.
+2. **Extract** the archive to a folder (right-click → Extract).
+3. Double-click **`Install.bat`** (or run `MonitorDock.exe` directly for portable use).
+   - Installs to `%LocalAppData%\MonitorDock`, creates Desktop & Start Menu shortcuts, adds `mdock` to User `PATH`, enables minimized startup, and launches MonitorDock in the tray.
+
+## Build from Source (Requires .NET 10 SDK)
 1. Build & install permanently to `%LocalAppData%\MonitorDock`:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-MonitorDock.ps1 -Startup -AddToPath -LaunchNow
