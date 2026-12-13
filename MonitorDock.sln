@@ -1,0 +1,33 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.14.36109.1
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MonitorDock.Core", "src\MonitorDock.Core\MonitorDock.Core.csproj", "{B4C129D1-8A35-48E7-A3A6-123B45678901}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MonitorDock", "src\MonitorDock\MonitorDock.csproj", "{B4C129D1-8A35-48E7-A3A6-123B45678902}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MonitorDock.Cli", "src\MonitorDock.Cli\MonitorDock.Cli.csproj", "{B4C129D1-8A35-48E7-A3A6-123B45678903}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B4C129D1-8A35-48E7-A3A6-123B45678901}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678901}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678901}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678901}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678902}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678902}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678902}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678902}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678903}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678903}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678903}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C129D1-8A35-48E7-A3A6-123B45678903}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

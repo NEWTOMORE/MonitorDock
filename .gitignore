@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+*.pdb
+*.rar
+*.zip
+.DS_Store
+Thumbs.db

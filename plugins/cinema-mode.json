@@ -1,0 +1,40 @@
+{
+  "id": "cinema-mode",
+  "name": "Cinema & Late-Night Pack",
+  "description": "Balanced movie watching and ultra-dim late-night presets.",
+  "author": "MonitorDock",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "cinema",
+      "title": "Cinema",
+      "subtitle": "Warm 6500K · 55% brightness · 55% contrast",
+      "kind": "preset",
+      "preset": {
+        "name": "Cinema",
+        "brightness": 55,
+        "contrast": 55,
+        "nightMode": false,
+        "colorTempK": 6500,
+        "extraDimPercent": 0,
+        "colorPresetCode": 5,
+        "darkMode": true
+      }
+    },
+    {
+      "id": "late-night-ultra",
+      "title": "Midnight Ultra-Dim",
+      "subtitle": "10% hardware + 35% software dim · 2800K warm",
+      "kind": "preset",
+      "preset": {
+        "name": "Midnight Ultra-Dim",
+        "brightness": 10,
+        "contrast": 42,
+        "nightMode": true,
+        "colorTempK": 2800,
+        "extraDimPercent": 35,
+        "darkMode": true
+      }
+    }
+  ]
+}

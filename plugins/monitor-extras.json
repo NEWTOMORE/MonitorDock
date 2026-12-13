@@ -1,0 +1,42 @@
+{
+  "id": "monitor-extras",
+  "name": "Dahua / MCCS Hardware Extras",
+  "description": "Direct DDC/CI sliders and quick VCP actions for compatible monitors.",
+  "author": "MonitorDock",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "vcp-brightness-slider",
+      "title": "Hardware Luminance",
+      "subtitle": "Direct VCP 0x10 control",
+      "kind": "vcp_slider",
+      "vcpCodeHex": "0x10",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "id": "vcp-warm-preset",
+      "title": "Force Monitor Warm 6500K",
+      "subtitle": "Sets monitor OSD VCP 0x14 = 0x05",
+      "kind": "vcp_action",
+      "vcpCodeHex": "0x14",
+      "value": 5
+    },
+    {
+      "id": "vcp-standard-preset",
+      "title": "Force Monitor Standard 7500K",
+      "subtitle": "Sets monitor OSD VCP 0x14 = 0x06",
+      "kind": "vcp_action",
+      "vcpCodeHex": "0x14",
+      "value": 6
+    },
+    {
+      "id": "open-win-display",
+      "title": "Open Windows Display Settings",
+      "subtitle": "Launches ms-settings:display",
+      "kind": "command",
+      "executable": "explorer.exe",
+      "arguments": "ms-settings:display"
+    }
+  ]
+}
