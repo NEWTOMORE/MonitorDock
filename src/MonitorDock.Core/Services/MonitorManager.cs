@@ -85,28 +85,29 @@ public sealed class MonitorManager : IDisposable
 
     public IReadOnlyList<MonitorInfo> Monitors => _monitors;
 
+    public bool HasIncompleteDdcDiscovery =>
+        _monitors.Any(m => m.HasPhysicalHandle && (!m.SupportsDdc || string.IsNullOrWhiteSpace(m.RawCapabilities)));
+
     public async Task<IReadOnlyList<MonitorInfo>> RefreshMonitorsAsync(CancellationToken cancellationToken = default)
     {
         await _ddcGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var previousById = new Dictionary<string, MonitorInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var existing in _monitors)
+            {
+                if (!string.IsNullOrWhiteSpace(existing.Id))
+                {
+                    previousById.TryAdd(existing.Id, existing);
+                }
+            }
+
             ReleaseHandlesInternal();
             var discovered = new List<MonitorInfo>();
             var identities = DisplayConfigNative.GetActiveDisplayIdentities();
             int index = 0;
 
-            var hMonitors = new List<(IntPtr Handle, string DeviceName, bool IsPrimary)>();
-            User32Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref User32Native.RECT _, IntPtr _) =>
-            {
-                var info = new User32Native.MONITORINFOEX
-                {
-                    cbSize = (uint)Marshal.SizeOf<User32Native.MONITORINFOEX>()
-                };
-                string devName = User32Native.GetMonitorInfo(hMon, ref info) ? info.szDevice : string.Empty;
-                bool isPrimary = (info.dwFlags & 1) != 0;
-                hMonitors.Add((hMon, devName, isPrimary));
-                return true;
-            }, IntPtr.Zero);
+            var hMonitors = EnumerateDisplayMonitors();
 
             foreach (var (hMon, devName, isPrimary) in hMonitors)
             {
@@ -130,37 +131,17 @@ public sealed class MonitorManager : IDisposable
                 for (int i = 0; i < count; i++)
                 {
                     var pm = physicals[i];
-                    string mfgCode = identity?.ManufacturerCode ?? string.Empty;
-                    string mfgName = MccsCapabilitiesParser.ResolveManufacturerName(mfgCode);
-                    string friendly = !string.IsNullOrWhiteSpace(identity?.FriendlyName)
-                        ? identity.FriendlyName
-                        : (!string.IsNullOrWhiteSpace(pm.szPhysicalMonitorDescription)
-                            ? pm.szPhysicalMonitorDescription
-                            : $"Monitor {index + 1}");
-
-                    string id = !string.IsNullOrWhiteSpace(identity?.DevicePath)
-                        ? $"{identity.DevicePath}#{i}"
-                        : $"{devName}#{i}";
-
-                    var monitor = new MonitorInfo
-                    {
-                        Id = id,
-                        Index = index++,
-                        DeviceName = devName,
-                        FriendlyName = friendly,
-                        ManufacturerCode = mfgCode,
-                        ManufacturerName = mfgName,
-                        DriverDescription = pm.szPhysicalMonitorDescription ?? string.Empty,
-                        IsPrimary = isPrimary,
-                        PhysicalMonitorHandle = pm.hPhysicalMonitor,
-                        HasPhysicalHandle = true,
-                        ResolutionWidth = mode.Width,
-                        ResolutionHeight = mode.Height,
-                        CurrentRefreshRateHz = mode.CurrentHz,
-                        AvailableRefreshRatesHz = mode.AvailableHz
-                    };
+                    var monitor = CreateMonitorInfo(pm, identity, devName, isPrimary, i, index++, mode);
 
                     PopulateMonitorCapabilitiesAndValues(monitor);
+
+                    if (string.IsNullOrWhiteSpace(monitor.RawCapabilities) &&
+                        previousById.TryGetValue(monitor.Id, out var prev) &&
+                        !string.IsNullOrWhiteSpace(prev.RawCapabilities))
+                    {
+                        CopyCapabilities(prev, monitor);
+                    }
+
                     discovered.Add(monitor);
                 }
             }
@@ -200,29 +181,65 @@ public sealed class MonitorManager : IDisposable
         int value,
         CancellationToken cancellationToken = default)
     {
-        if (!monitor.HasPhysicalHandle)
-        {
-            return (false, "Monitor handle is unavailable.");
-        }
-
         uint clamped = (uint)Math.Max(0, value);
         await _ddcGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            var active = ResolveActiveMonitorLocked(monitor);
+            if (active is null || !active.HasPhysicalHandle)
             {
-                if (Dxva2Native.SetVCPFeature(monitor.PhysicalMonitorHandle, vcpCode, clamped))
+                ReacquireHandlesOnlyInternal();
+                active = ResolveActiveMonitorLocked(monitor);
+            }
+
+            if (active is null || !active.HasPhysicalHandle)
+            {
+                return (false, "Monitor handle is unavailable.");
+            }
+
+            int lastErr = 0;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (Dxva2Native.SetVCPFeature(active.PhysicalMonitorHandle, vcpCode, clamped))
                 {
-                    UpdateCachedValue(monitor, vcpCode, (int)clamped);
-                    await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+                    MarkVcpWriteSucceeded(active, monitor, vcpCode, (int)clamped);
+                    await Task.Delay(40, cancellationToken).ConfigureAwait(false);
                     return (true, $"Set VCP 0x{vcpCode:X2} to {clamped}.");
                 }
 
-                await Task.Delay(35, cancellationToken).ConfigureAwait(false);
+                lastErr = Marshal.GetLastWin32Error();
+                if (attempt == 0)
+                {
+                    await Task.Delay(45, cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            int err = Marshal.GetLastWin32Error();
-            return (false, $"DDC/CI SetVCPFeature(0x{vcpCode:X2}={clamped}) failed (Win32 error {err}).");
+            // Phase 2: Reacquire fresh Win32 physical monitor handles in case the handle went stale.
+            ReacquireHandlesOnlyInternal();
+            active = ResolveActiveMonitorLocked(monitor);
+            if (active is { HasPhysicalHandle: true })
+            {
+                await Task.Delay(60, cancellationToken).ConfigureAwait(false);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (Dxva2Native.SetVCPFeature(active.PhysicalMonitorHandle, vcpCode, clamped))
+                    {
+                        MarkVcpWriteSucceeded(active, monitor, vcpCode, (int)clamped);
+                        await Task.Delay(40, cancellationToken).ConfigureAwait(false);
+                        return (true, $"Set VCP 0x{vcpCode:X2} to {clamped}.");
+                    }
+
+                    lastErr = Marshal.GetLastWin32Error();
+                    if (attempt == 0)
+                    {
+                        await Task.Delay(60, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            return lastErr != 0
+                ? (false, $"DDC/CI SetVCPFeature(0x{vcpCode:X2}={clamped}) failed (Win32 error {lastErr} / 0x{lastErr:X8}).")
+                : (false, $"DDC/CI SetVCPFeature(0x{vcpCode:X2}={clamped}) failed (monitor did not acknowledge I2C command).");
         }
         finally
         {
@@ -235,28 +252,63 @@ public sealed class MonitorManager : IDisposable
         byte vcpCode,
         CancellationToken cancellationToken = default)
     {
-        if (!monitor.HasPhysicalHandle)
-        {
-            return (false, 0, 0);
-        }
-
         await _ddcGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var active = ResolveActiveMonitorLocked(monitor);
+            if (active is null || !active.HasPhysicalHandle)
+            {
+                ReacquireHandlesOnlyInternal();
+                active = ResolveActiveMonitorLocked(monitor);
+            }
+
+            if (active is null || !active.HasPhysicalHandle)
+            {
+                return (false, 0, 0);
+            }
+
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 if (Dxva2Native.GetVCPFeatureAndVCPFeatureReply(
-                        monitor.PhysicalMonitorHandle,
+                        active.PhysicalMonitorHandle,
                         vcpCode,
                         out _,
                         out uint cur,
                         out uint max))
                 {
-                    UpdateCachedValue(monitor, vcpCode, (int)cur);
+                    MarkVcpWriteSucceeded(active, monitor, vcpCode, (int)cur);
                     return (true, (int)cur, (int)max);
                 }
 
-                await Task.Delay(30, cancellationToken).ConfigureAwait(false);
+                if (attempt == 0)
+                {
+                    await Task.Delay(45, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            ReacquireHandlesOnlyInternal();
+            active = ResolveActiveMonitorLocked(monitor);
+            if (active is { HasPhysicalHandle: true })
+            {
+                await Task.Delay(60, cancellationToken).ConfigureAwait(false);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (Dxva2Native.GetVCPFeatureAndVCPFeatureReply(
+                            active.PhysicalMonitorHandle,
+                            vcpCode,
+                            out _,
+                            out uint cur,
+                            out uint max))
+                    {
+                        MarkVcpWriteSucceeded(active, monitor, vcpCode, (int)cur);
+                        return (true, (int)cur, (int)max);
+                    }
+
+                    if (attempt == 0)
+                    {
+                        await Task.Delay(60, cancellationToken).ConfigureAwait(false);
+                    }
+                }
             }
 
             return (false, 0, 0);
@@ -272,12 +324,51 @@ public sealed class MonitorManager : IDisposable
         await _ddcGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ReadCurrentVcpValues(monitor);
-            var mode = _displayModeService.GetCurrentMode(monitor.DeviceName);
-            monitor.ResolutionWidth = mode.Width;
-            monitor.ResolutionHeight = mode.Height;
-            monitor.CurrentRefreshRateHz = mode.CurrentHz;
-            monitor.AvailableRefreshRatesHz = mode.AvailableHz;
+            var active = ResolveActiveMonitorLocked(monitor);
+            if (active is null || !active.HasPhysicalHandle)
+            {
+                ReacquireHandlesOnlyInternal();
+                active = ResolveActiveMonitorLocked(monitor);
+            }
+
+            if (active is null)
+            {
+                return;
+            }
+
+            int readCount = ReadCurrentVcpValues(active);
+            if (readCount == 0)
+            {
+                ReacquireHandlesOnlyInternal();
+                active = ResolveActiveMonitorLocked(monitor);
+                if (active is null)
+                {
+                    return;
+                }
+
+                await Task.Delay(60, cancellationToken).ConfigureAwait(false);
+                _ = ReadCurrentVcpValues(active);
+            }
+
+            if (active.SupportsDdc && string.IsNullOrWhiteSpace(active.RawCapabilities))
+            {
+                TryPopulateCapabilities(active);
+            }
+
+            var mode = _displayModeService.GetCurrentMode(active.DeviceName);
+            active.ResolutionWidth = mode.Width;
+            active.ResolutionHeight = mode.Height;
+            active.CurrentRefreshRateHz = mode.CurrentHz;
+            active.AvailableRefreshRatesHz = mode.AvailableHz;
+
+            if (!ReferenceEquals(active, monitor))
+            {
+                CopyScalarState(active, monitor);
+                if (string.IsNullOrWhiteSpace(monitor.RawCapabilities) && !string.IsNullOrWhiteSpace(active.RawCapabilities))
+                {
+                    CopyCapabilities(active, monitor);
+                }
+            }
         }
         finally
         {
@@ -285,99 +376,367 @@ public sealed class MonitorManager : IDisposable
         }
     }
 
-    private void PopulateMonitorCapabilitiesAndValues(MonitorInfo monitor)
+    private static List<(IntPtr Handle, string DeviceName, bool IsPrimary)> EnumerateDisplayMonitors()
     {
-        if (!monitor.HasPhysicalHandle)
+        var hMonitors = new List<(IntPtr Handle, string DeviceName, bool IsPrimary)>();
+        User32Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref User32Native.RECT _, IntPtr _) =>
         {
-            return;
-        }
-        IntPtr h = monitor.PhysicalMonitorHandle;
-
-        if (Dxva2Native.GetCapabilitiesStringLength(h, out uint capLen) && capLen > 0 && capLen < 8192)
-        {
-            var sb = new StringBuilder((int)capLen);
-            if (Dxva2Native.CapabilitiesRequestAndCapabilitiesReply(h, sb, capLen))
+            var info = new User32Native.MONITORINFOEX
             {
-                monitor.SupportsDdc = true;
-                monitor.RawCapabilities = sb.ToString();
-                var parsed = MccsCapabilitiesParser.Parse(monitor.RawCapabilities);
-                monitor.ScalerModel = parsed.ScalerModel;
-                monitor.MccsVersion = parsed.MccsVersion;
-                monitor.SupportedVcpCodes = parsed.VcpCodes.ToDictionary(
-                    kv => $"0x{kv.Key:X2}",
-                    kv => kv.Value.Select(v => (int)v).ToList());
+                cbSize = (uint)Marshal.SizeOf<User32Native.MONITORINFOEX>()
+            };
+            string devName = User32Native.GetMonitorInfo(hMon, ref info) ? info.szDevice : string.Empty;
+            bool isPrimary = (info.dwFlags & 1) != 0;
+            hMonitors.Add((hMon, devName, isPrimary));
+            return true;
+        }, IntPtr.Zero);
+        return hMonitors;
+    }
 
-                monitor.SupportedColorPresets = MccsCapabilitiesParser.BuildNamedList(
-                    parsed.VcpCodes,
-                    0x14,
-                    MccsCapabilitiesParser.GetColorPresetLabel);
-                monitor.SupportedInputs = MccsCapabilitiesParser.BuildNamedList(
-                    parsed.VcpCodes,
-                    0x60,
-                    MccsCapabilitiesParser.GetInputSourceLabel);
-                monitor.SupportedPowerModes = MccsCapabilitiesParser.BuildNamedList(
-                    parsed.VcpCodes,
-                    0xD6,
-                    MccsCapabilitiesParser.GetPowerModeLabel);
+    private static MonitorInfo CreateMonitorInfo(
+        Dxva2Native.PHYSICAL_MONITOR pm,
+        DisplayConfigNative.DisplayIdentity? identity,
+        string devName,
+        bool isPrimary,
+        int subIndex,
+        int index,
+        DisplayModeService.DisplayModeSnapshot mode)
+    {
+        string mfgCode = identity?.ManufacturerCode ?? string.Empty;
+        string mfgName = MccsCapabilitiesParser.ResolveManufacturerName(mfgCode);
+        string friendly = !string.IsNullOrWhiteSpace(identity?.FriendlyName)
+            ? identity.FriendlyName
+            : (!string.IsNullOrWhiteSpace(pm.szPhysicalMonitorDescription)
+                ? pm.szPhysicalMonitorDescription
+                : $"Monitor {index + 1}");
+
+        string id = !string.IsNullOrWhiteSpace(identity?.DevicePath)
+            ? $"{identity.DevicePath}#{subIndex}"
+            : $"{devName}#{subIndex}";
+
+        return new MonitorInfo
+        {
+            Id = id,
+            Index = index,
+            DeviceName = devName,
+            FriendlyName = friendly,
+            ManufacturerCode = mfgCode,
+            ManufacturerName = mfgName,
+            DriverDescription = pm.szPhysicalMonitorDescription ?? string.Empty,
+            IsPrimary = isPrimary,
+            PhysicalMonitorHandle = pm.hPhysicalMonitor,
+            HasPhysicalHandle = true,
+            ResolutionWidth = mode.Width,
+            ResolutionHeight = mode.Height,
+            CurrentRefreshRateHz = mode.CurrentHz,
+            AvailableRefreshRatesHz = mode.AvailableHz
+        };
+    }
+
+    private void ReacquireHandlesOnlyInternal()
+    {
+        var previous = _monitors.ToList();
+        ReleaseHandlesInternal();
+
+        var updated = new List<MonitorInfo>();
+        var matched = new HashSet<MonitorInfo>(ReferenceEqualityComparer.Instance);
+        var identities = DisplayConfigNative.GetActiveDisplayIdentities();
+        var hMonitors = EnumerateDisplayMonitors();
+        int index = 0;
+
+        foreach (var (hMon, devName, isPrimary) in hMonitors)
+        {
+            if (!Dxva2Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint count) || count == 0)
+            {
+                continue;
+            }
+
+            var physicals = new Dxva2Native.PHYSICAL_MONITOR[count];
+            if (!Dxva2Native.GetPhysicalMonitorsFromHMONITOR(hMon, count, physicals))
+            {
+                continue;
+            }
+
+            _handleBatches.Add(physicals);
+            identities.TryGetValue(devName, out DisplayConfigNative.DisplayIdentity? identity);
+            var mode = _displayModeService.GetCurrentMode(devName);
+
+            for (int i = 0; i < count; i++)
+            {
+                var pm = physicals[i];
+                string id = !string.IsNullOrWhiteSpace(identity?.DevicePath)
+                    ? $"{identity.DevicePath}#{i}"
+                    : $"{devName}#{i}";
+
+                var existing = previous.FirstOrDefault(m =>
+                                   !matched.Contains(m) &&
+                                   string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase))
+                               ?? (count == 1
+                                   ? previous.FirstOrDefault(m =>
+                                       !matched.Contains(m) &&
+                                       string.Equals(m.DeviceName, devName, StringComparison.OrdinalIgnoreCase))
+                                   : previous.FirstOrDefault(m =>
+                                       !matched.Contains(m) &&
+                                       string.Equals(m.DeviceName, devName, StringComparison.OrdinalIgnoreCase) &&
+                                       m.Id.EndsWith($"#{i}", StringComparison.Ordinal)));
+
+                if (existing is not null)
+                {
+                    matched.Add(existing);
+                    existing.PhysicalMonitorHandle = pm.hPhysicalMonitor;
+                    existing.HasPhysicalHandle = true;
+                    updated.Add(existing);
+                    index++;
+                }
+                else
+                {
+                    var created = CreateMonitorInfo(pm, identity, devName, isPrimary, i, index++, mode);
+                    updated.Add(created);
+                }
             }
         }
 
-        ReadCurrentVcpValues(monitor);
+        _monitors = updated;
     }
 
-    private static void ReadCurrentVcpValues(MonitorInfo monitor)
+    private MonitorInfo? ResolveActiveMonitorLocked(MonitorInfo monitor)
+    {
+        if (_monitors.Count == 0)
+        {
+            return null;
+        }
+
+        return _monitors.FirstOrDefault(m => string.Equals(m.Id, monitor.Id, StringComparison.OrdinalIgnoreCase))
+               ?? _monitors.FirstOrDefault(m => string.Equals(m.DeviceName, monitor.DeviceName, StringComparison.OrdinalIgnoreCase))
+               ?? _monitors.FirstOrDefault(m => m.Index == monitor.Index)
+               ?? _monitors.FirstOrDefault(m => m.IsPrimary)
+               ?? _monitors[0];
+    }
+
+    private static void MarkVcpWriteSucceeded(MonitorInfo active, MonitorInfo original, byte vcpCode, int value)
+    {
+        active.SupportsDdc = true;
+        UpdateCachedValue(active, vcpCode, value);
+        if (!ReferenceEquals(active, original))
+        {
+            original.SupportsDdc = true;
+            UpdateCachedValue(original, vcpCode, value);
+        }
+    }
+
+    private static void CopyCapabilities(MonitorInfo source, MonitorInfo target)
+    {
+        target.SupportsDdc = true;
+        target.RawCapabilities = source.RawCapabilities;
+        target.ScalerModel = source.ScalerModel;
+        target.MccsVersion = source.MccsVersion;
+        target.SupportedVcpCodes = source.SupportedVcpCodes.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.ToList());
+        target.SupportedColorPresets = source.SupportedColorPresets.ToList();
+        target.SupportedInputs = source.SupportedInputs.ToList();
+        target.SupportedPowerModes = source.SupportedPowerModes.ToList();
+    }
+
+    private static void CopyScalarState(MonitorInfo source, MonitorInfo target)
+    {
+        target.SupportsDdc = source.SupportsDdc;
+        target.Brightness = source.Brightness;
+        target.BrightnessMax = source.BrightnessMax;
+        target.Contrast = source.Contrast;
+        target.ContrastMax = source.ContrastMax;
+        target.ColorPreset = source.ColorPreset;
+        target.RedGain = source.RedGain;
+        target.GreenGain = source.GreenGain;
+        target.BlueGain = source.BlueGain;
+        target.RgbGainMax = source.RgbGainMax;
+        target.InputSource = source.InputSource;
+        target.PowerMode = source.PowerMode;
+        target.ResolutionWidth = source.ResolutionWidth;
+        target.ResolutionHeight = source.ResolutionHeight;
+        target.CurrentRefreshRateHz = source.CurrentRefreshRateHz;
+        target.AvailableRefreshRatesHz = source.AvailableRefreshRatesHz.ToList();
+    }
+
+    private static void PopulateMonitorCapabilitiesAndValues(MonitorInfo monitor)
     {
         if (!monitor.HasPhysicalHandle)
         {
             return;
         }
+
+        bool gotCaps = TryPopulateCapabilities(monitor);
+        int readCount = ReadCurrentVcpValues(monitor);
+
+        // Some scalers wake their DDC/CI bus mid-scan: capabilities fail initially while later VCP reads succeed.
+        if (!gotCaps && readCount > 0)
+        {
+            Thread.Sleep(80);
+            _ = TryPopulateCapabilities(monitor);
+
+            IntPtr h = monitor.PhysicalMonitorHandle;
+            if (!monitor.Brightness.HasValue)
+            {
+                Thread.Sleep(35);
+                if (TryGetVcp(h, 0x10, out int bCur, out int bMax))
+                {
+                    monitor.SupportsDdc = true;
+                    monitor.Brightness = bCur;
+                    monitor.BrightnessMax = bMax > 0 ? bMax : 100;
+                }
+            }
+            if (!monitor.Contrast.HasValue)
+            {
+                Thread.Sleep(35);
+                if (TryGetVcp(h, 0x12, out int cCur, out int cMax))
+                {
+                    monitor.SupportsDdc = true;
+                    monitor.Contrast = cCur;
+                    monitor.ContrastMax = cMax > 0 ? cMax : 100;
+                }
+            }
+            if (!monitor.ColorPreset.HasValue)
+            {
+                Thread.Sleep(35);
+                if (TryGetVcp(h, 0x14, out int cpCur, out _))
+                {
+                    monitor.SupportsDdc = true;
+                    monitor.ColorPreset = cpCur;
+                }
+            }
+        }
+    }
+
+    private static bool TryPopulateCapabilities(MonitorInfo monitor)
+    {
+        if (!monitor.HasPhysicalHandle)
+        {
+            return false;
+        }
+
         IntPtr h = monitor.PhysicalMonitorHandle;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (Dxva2Native.GetCapabilitiesStringLength(h, out uint capLen) && capLen > 0 && capLen < 8192)
+            {
+                var sb = new StringBuilder((int)capLen);
+                if (Dxva2Native.CapabilitiesRequestAndCapabilitiesReply(h, sb, capLen))
+                {
+                    monitor.SupportsDdc = true;
+                    monitor.RawCapabilities = sb.ToString();
+                    var parsed = MccsCapabilitiesParser.Parse(monitor.RawCapabilities);
+                    monitor.ScalerModel = parsed.ScalerModel;
+                    monitor.MccsVersion = parsed.MccsVersion;
+                    monitor.SupportedVcpCodes = parsed.VcpCodes.ToDictionary(
+                        kv => $"0x{kv.Key:X2}",
+                        kv => kv.Value.Select(v => (int)v).ToList());
+
+                    monitor.SupportedColorPresets = MccsCapabilitiesParser.BuildNamedList(
+                        parsed.VcpCodes,
+                        0x14,
+                        MccsCapabilitiesParser.GetColorPresetLabel);
+                    monitor.SupportedInputs = MccsCapabilitiesParser.BuildNamedList(
+                        parsed.VcpCodes,
+                        0x60,
+                        MccsCapabilitiesParser.GetInputSourceLabel);
+                    monitor.SupportedPowerModes = MccsCapabilitiesParser.BuildNamedList(
+                        parsed.VcpCodes,
+                        0xD6,
+                        MccsCapabilitiesParser.GetPowerModeLabel);
+
+                    Thread.Sleep(50);
+                    return true;
+                }
+            }
+
+            if (attempt < 2)
+            {
+                Thread.Sleep(80);
+            }
+        }
+
+        return false;
+    }
+
+    private static int ReadCurrentVcpValues(MonitorInfo monitor)
+    {
+        if (!monitor.HasPhysicalHandle)
+        {
+            return 0;
+        }
+
+        IntPtr h = monitor.PhysicalMonitorHandle;
+        int successCount = 0;
 
         if (TryGetVcp(h, 0x10, out int bCur, out int bMax))
         {
             monitor.SupportsDdc = true;
             monitor.Brightness = bCur;
             monitor.BrightnessMax = bMax > 0 ? bMax : 100;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x12, out int cCur, out int cMax))
         {
+            monitor.SupportsDdc = true;
             monitor.Contrast = cCur;
             monitor.ContrastMax = cMax > 0 ? cMax : 100;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x14, out int cpCur, out _))
         {
+            monitor.SupportsDdc = true;
             monitor.ColorPreset = cpCur;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x16, out int rCur, out int rMax))
         {
+            monitor.SupportsDdc = true;
             monitor.RedGain = rCur;
             if (rMax > 0) monitor.RgbGainMax = rMax;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x18, out int gCur, out int gMax))
         {
+            monitor.SupportsDdc = true;
             monitor.GreenGain = gCur;
             if (gMax > 0) monitor.RgbGainMax = gMax;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x1A, out int blCur, out int blMax))
         {
+            monitor.SupportsDdc = true;
             monitor.BlueGain = blCur;
             if (blMax > 0) monitor.RgbGainMax = blMax;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0x60, out int inCur, out _))
         {
+            monitor.SupportsDdc = true;
             monitor.InputSource = inCur;
+            successCount++;
         }
 
+        Thread.Sleep(35);
         if (TryGetVcp(h, 0xD6, out int pwCur, out _))
         {
+            monitor.SupportsDdc = true;
             monitor.PowerMode = pwCur;
+            successCount++;
         }
+
+        return successCount;
     }
 
     private static bool TryGetVcp(IntPtr handle, byte code, out int current, out int max)
@@ -390,7 +749,10 @@ public sealed class MonitorManager : IDisposable
                 max = (int)mx;
                 return true;
             }
-            Thread.Sleep(15);
+            if (attempt == 0)
+            {
+                Thread.Sleep(45);
+            }
         }
 
         current = 0;

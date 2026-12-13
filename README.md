@@ -15,13 +15,25 @@ Native Windows 11 system-tray flyout, CLI (`mdock.exe`), local JSON plugin syste
   - Cleanly restores original display gamma on toggle-off or app exit
 - **Windows Integration**:
   - Windows 11 Dark / Light Mode toggle
-  - Global Hotkeys: `Ctrl+Alt+M` (flyout), `Ctrl+Alt+Up` / `Down` (±10% brightness), `Ctrl+Alt+N` (Night Mode)
+  - Global Hotkeys: `Ctrl+Alt+M` (flyout), `Ctrl+Alt+G` (Game Mode), `Ctrl+Alt+Up` / `Down` (±10% brightness), `Ctrl+Alt+N` (Night Mode)
   - `mdock.exe` CLI (automatically syncs with running tray UI via Named Pipe `MonitorDock.IPC`, or runs standalone)
   - Opt-in Local HTTP API (`http://127.0.0.1:47821/`) for Stream Deck / AutoHotkey / scripts
   - JSON Plugin System (`plugins/*.json`) for custom presets, VCP sliders, VCP buttons, and commands
 
+## Keyboard Shortcuts
+| Shortcut | Action | Scope |
+| --- | --- | --- |
+| `Ctrl + Alt + M` | Show / hide the MonitorDock flyout | Global |
+| `Ctrl + Alt + Up` | Increase brightness (`+10%`) | Global |
+| `Ctrl + Alt + Down` | Decrease brightness (`-10%`) | Global |
+| `Ctrl + Alt + N` | Toggle Night Mode on / off | Global |
+| `Ctrl + Alt + G` | Toggle Gaming performance mode (Balanced ↔ Gaming) | Global |
+| `Esc` | Close the flyout window | Flyout focused |
+
+*(Global hotkeys can be enabled or disabled anytime under **System → Global Hotkeys**.)*
+
 ## Quick Install (Prebuilt Release — No .NET Required)
-1. Download **`MonitorDock-v0.1.0-win64.rar`** from the [Releases](https://github.com/NEWTOMORE/MonitorDock/releases) page.
+1. Download **`MonitorDock-v0.1.1-win64.rar`** from the [Releases](https://github.com/NEWTOMORE/MonitorDock/releases) page.
 2. **Extract** the archive to a folder (right-click → Extract).
 3. Double-click **`Install.bat`** (or run `MonitorDock.exe` directly for portable use).
    - Installs to `%LocalAppData%\MonitorDock`, creates Desktop & Start Menu shortcuts, adds `mdock` to User `PATH`, enables minimized startup, and launches MonitorDock in the tray.

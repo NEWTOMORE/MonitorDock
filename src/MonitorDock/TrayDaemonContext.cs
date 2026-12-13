@@ -61,6 +61,8 @@ public sealed class TrayDaemonContext : WinForms.ApplicationContext
     private Process? _flyoutProcess;
     private DateTime _lastFlyoutClosedUtc = DateTime.MinValue;
     private CancellationTokenSource? _pipeCts;
+    private readonly object _refreshLock = new();
+    private CancellationTokenSource? _monitorRefreshCts;
     private System.Drawing.Icon? _dayIcon;
     private System.Drawing.Icon? _nightIcon;
     private bool _cleanedUp;
@@ -75,6 +77,8 @@ public sealed class TrayDaemonContext : WinForms.ApplicationContext
 
         SystemEvents.SessionEnding += OnSessionEnding;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
 
         _ = InitializeAsync();
     }
@@ -201,6 +205,10 @@ public sealed class TrayDaemonContext : WinForms.ApplicationContext
     private async Task InitializeAsync()
     {
         await _monitorManager.RefreshMonitorsAsync();
+        if (_monitorManager.HasIncompleteDdcDiscovery)
+        {
+            ScheduleMonitorRefresh(2500);
+        }
         _nightModeService.CaptureOriginalRamps(_monitorManager.Monitors.Select(m => m.DeviceName));
 
         if (_settingsService.Current.NightModeEnabled ||
@@ -608,10 +616,62 @@ public sealed class TrayDaemonContext : WinForms.ApplicationContext
         }, ct);
     }
 
-    private async void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        await Task.Delay(500);
-        await _monitorManager.RefreshMonitorsAsync();
+        ScheduleMonitorRefresh(1500);
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            ScheduleMonitorRefresh(2500);
+        }
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect)
+        {
+            ScheduleMonitorRefresh(2000);
+        }
+    }
+
+    private void ScheduleMonitorRefresh(int delayMs)
+    {
+        if (_cleanedUp) return;
+
+        CancellationTokenSource cts;
+        lock (_refreshLock)
+        {
+            _monitorRefreshCts?.Cancel();
+            _monitorRefreshCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _monitorRefreshCts = cts;
+        }
+
+        CancellationToken ct = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                await _monitorManager.RefreshMonitorsAsync(ct).ConfigureAwait(false);
+                if (_monitorManager.HasIncompleteDdcDiscovery)
+                {
+                    await Task.Delay(3000, ct).ConfigureAwait(false);
+                    await _monitorManager.RefreshMonitorsAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer display/power/session event or shutdown.
+            }
+            catch
+            {
+                // Ignore transient wake/driver errors in background refresh.
+            }
+        }, ct);
     }
 
     private void OnSessionEnding(object sender, SessionEndingEventArgs e)
@@ -634,6 +694,15 @@ public sealed class TrayDaemonContext : WinForms.ApplicationContext
         {
             SystemEvents.SessionEnding -= OnSessionEnding;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+
+            lock (_refreshLock)
+            {
+                _monitorRefreshCts?.Cancel();
+                _monitorRefreshCts?.Dispose();
+                _monitorRefreshCts = null;
+            }
 
             CloseFlyout();
             _pipeCts?.Cancel();

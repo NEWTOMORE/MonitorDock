@@ -557,6 +557,7 @@ public sealed class CommandDispatcher
         var (ok, msg) = await _monitorManager.SetVcpAsync(mon, 0x14, code, ct).ConfigureAwait(false);
         if (ok)
         {
+            await Task.Delay(150, ct).ConfigureAwait(false);
             await _monitorManager.RefreshMonitorValuesAsync(mon, ct).ConfigureAwait(false);
         }
         NotifyStateChanged();
@@ -719,7 +720,11 @@ public sealed class CommandDispatcher
         var (ok, msg) = _displayModeService.SetRefreshRate(mon.DeviceName, hz);
         if (ok)
         {
-            await _monitorManager.RefreshMonitorValuesAsync(mon, ct).ConfigureAwait(false);
+            var mode = _displayModeService.GetCurrentMode(mon.DeviceName);
+            mon.ResolutionWidth = mode.Width;
+            mon.ResolutionHeight = mode.Height;
+            mon.CurrentRefreshRateHz = mode.CurrentHz > 0 ? mode.CurrentHz : hz;
+            mon.AvailableRefreshRatesHz = mode.AvailableHz.Count > 0 ? mode.AvailableHz : mon.AvailableRefreshRatesHz;
             NotifyStateChanged();
             return Ok(msg);
         }
@@ -903,7 +908,7 @@ public sealed class CommandDispatcher
         var (ok, msg) = await _monitorManager.SetVcpAsync(mon, code, 1, ct).ConfigureAwait(false);
         if (ok)
         {
-            await Task.Delay(350, ct).ConfigureAwait(false);
+            await Task.Delay(750, ct).ConfigureAwait(false);
             await _monitorManager.RefreshMonitorValuesAsync(mon, ct).ConfigureAwait(false);
         }
         NotifyStateChanged();

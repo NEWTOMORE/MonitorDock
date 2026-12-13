@@ -5,7 +5,7 @@ if not exist "%~dp0Install-Prebuilt.ps1" (
   pause
   exit /b 1
 )
-echo Launching MonitorDock v0.1.0 Installer...
+echo Launching MonitorDock v0.1.1 Installer...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-Prebuilt.ps1"
 set "ERR=%ERRORLEVEL%"
 echo.

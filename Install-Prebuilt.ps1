@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    MonitorDock v0.1.0 - Prebuilt Self-Contained Windows x64 Installer (No .NET SDK Required)
+    MonitorDock v0.1.1 - Prebuilt Self-Contained Windows x64 Installer (No .NET SDK Required)
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -8,7 +8,7 @@ $sourceDir = $PSScriptRoot.TrimEnd('\')
 $installDir = Join-Path $env:LOCALAPPDATA 'MonitorDock'
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  MonitorDock v0.1.0 - Prebuilt Windows Installer" -ForegroundColor Cyan
+Write-Host "  MonitorDock v0.1.1 - Prebuilt Windows Installer" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -16,7 +16,7 @@ $sourceExe = Join-Path $sourceDir 'MonitorDock.exe'
 if (-not (Test-Path $sourceExe)) {
     Write-Host "[ERROR] MonitorDock.exe was not found in: $sourceDir" -ForegroundColor Red
     Write-Host "If you cloned the source repo, run Install-MonitorDock.ps1 instead (requires .NET 10 SDK)," -ForegroundColor Yellow
-    Write-Host "or download the prebuilt MonitorDock-v0.1.0-win64.rar from GitHub Releases." -ForegroundColor Yellow
+    Write-Host "or download the prebuilt MonitorDock-v0.1.1-win64.rar from GitHub Releases." -ForegroundColor Yellow
     exit 1
 }
 

@@ -59,6 +59,7 @@ public partial class FlyoutWindow : Window
     private bool _isSyncingUi = true;
     private bool _isPinned;
     private bool _rgbDiagnosticsLoaded;
+    private bool _autoRefreshTriggered;
     private bool _isSamplingTelemetry;
     private bool _isRenderingHooked;
     private double _lastRenderSeconds;
@@ -105,6 +106,15 @@ public partial class FlyoutWindow : Window
 
         ApplyActiveTab(_status.LastActiveTab);
         SyncFromStatus(_status);
+
+        if (!_autoRefreshTriggered &&
+            (_status.Monitors is null ||
+             _status.Monitors.Count == 0 ||
+             _status.Monitors.Any(m => !m.SupportsDdc || string.IsNullOrWhiteSpace(m.RawCapabilities))))
+        {
+            _autoRefreshTriggered = true;
+            _ = AutoRefreshIncompleteMonitorsAsync();
+        }
 
         if (TabHardwareBtn.IsChecked == true)
         {
@@ -192,7 +202,23 @@ public partial class FlyoutWindow : Window
         }
     }
 
-    private async Task<IpcCommandResponse> SendIpcAsync(IpcCommandRequest req, int timeoutMs = 3000)
+    private async Task AutoRefreshIncompleteMonitorsAsync()
+    {
+        try
+        {
+            var res = await SendIpcAsync(new IpcCommandRequest { Action = "refresh" }, 6500);
+            if (IsLoaded && res.Success && _status.Monitors.Any(m => m.SupportsDdc))
+            {
+                SetFooter("Monitor DDC/CI reconnected.");
+            }
+        }
+        catch
+        {
+            // Non-critical background self-heal when flyout opens.
+        }
+    }
+
+    private async Task<IpcCommandResponse> SendIpcAsync(IpcCommandRequest req, int timeoutMs = 5000)
     {
         var res = await IpcPipeClient.TrySendAsync(req, timeoutMs);
         if (res is null)
@@ -1582,22 +1608,24 @@ public partial class FlyoutWindow : Window
     private async void ResetLuminance_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedMonitor is null) return;
+        SetFooter("Resetting brightness/contrast...");
         var res = await SendIpcAsync(new IpcCommandRequest
         {
             Action = "reset-luminance",
             MonitorId = SelectedMonitor.Id
-        });
+        }, 6500);
         SetFooter(res.Message);
     }
 
     private async void ResetColor_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedMonitor is null) return;
+        SetFooter("Resetting colors...");
         var res = await SendIpcAsync(new IpcCommandRequest
         {
             Action = "reset-color",
             MonitorId = SelectedMonitor.Id
-        });
+        }, 6500);
         SetFooter(res.Message);
     }
 
